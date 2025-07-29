@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebSocket 高併發即時通訊驗證平台</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { padding: 1.5rem; background-color: #f8f9fa; }
+        .chart-container { background-color: #fff; padding: 1rem; border-radius: .5rem; box-shadow: 0 0 10px rgba(0,0,0,0.05); }
+        .stat-card { text-align: center; height: 100%; }
+        .stat-number { font-size: 2.2rem; font-weight: bold; }
+        .stat-label { font-size: 0.9rem; color: #6c757d; }
+        .table-container { height: 400px; overflow-y: scroll; }
+        .status-connecting { color: #6c757d; }
+        .status-connected { color: #198754; font-weight: bold; }
+        .status-failed { color: #dc3545; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="container-fluid">
+        <h1 class="mb-4">WebSocket 高併發即時通訊驗證平台</h1>
+        
+        <div class="card p-3 mb-4">
+            <h4 class="mb-3">訊息發送控制台</h4>
+            <div class="row align-items-end">
+                <div class="col-md-4"><label for="senderUsername" class="form-label">發送者</label><input type="text" class="form-control" id="senderUsername" value="user1"></div>
+                <div class="col-md-6"><label for="messageText" class="form-label">訊息內容</label><input type="text" class="form-control" id="messageText" value="Final Test Message"></div>
+                <div class="col-md-2"><button id="sendMessageButton" class="btn btn-success w-100" disabled>發送訊息</button></div>
+            </div>
+        </div>
+
+        <div class="row mb-4">
+            <div class="col-md-5">
+                <div class="card p-3">
+                    <h4>測試設定</h4>
+                    <div class="mb-2"><label for="serverUrl" class="form-label">WebSocket 伺服器 URL</label><input type="text" class="form-control" id="serverUrl" value="wss://cctai.com.tw:3009"></div>
+                    <div class="mb-2"><label for="userCount" class="form-label">模擬使用者數量</label><input type="number" class="form-control" id="userCount" value="100"></div>
+                    <div class="mb-3"><label for="connectDelay" class="form-label">連線間隔 (毫秒)</label><input type="number" class="form-control" id="connectDelay" value="20"></div>
+                    <button id="startButton" class="btn btn-primary">開始測試</button>
+                    <button id="stopButton" class="btn btn-danger" disabled>停止測試</button>
+                </div>
+            </div>
+            <div class="col-md-7">
+                <div class="row">
+                    <div class="col-6 col-lg-3 mb-3"><div class="card p-3 stat-card"><div id="connectionStatus" class="stat-number text-secondary">0/0</div><div class="stat-label">成功連線數</div></div></div>
+                    <div class="col-6 col-lg-3 mb-3"><div class="card p-3 stat-card"><div id="failureStatus" class="stat-number text-danger">0</div><div class="stat-label">失敗連線數</div></div></div>
+                    <div class="col-6 col-lg-3 mb-3"><div class="card p-3 stat-card"><div id="avgLatency" class="stat-number text-info">N/A</div><div class="stat-label">平均延遲 (ms)</div></div></div>
+                    <div class="col-6 col-lg-3 mb-3"><div class="card p-3 stat-card"><div id="meetingNameDisplay" class="stat-number text-primary" style="font-size: 1.2rem; padding-top: 1rem;">未開始</div><div class="stat-label">會議名稱</div></div></div>
+                </div>
+                 <div class="chart-container mt-2"><canvas id="connectionsChart"></canvas></div>
+            </div>
+        </div>
+
+        <div class="row">
+            <div class="col-12">
+                <div class="card p-3">
+                    <h4>使用者狀態表</h4>
+                    <div class="table-container">
+                        <table class="table table-striped table-sm">
+                            <thead class="table-dark" style="position: sticky; top: 0;">
+                                <tr><th>#</th><th>使用者名稱</th><th>連線狀態</th><th>最新收到訊息</th><th>最新延遲 (ms)</th></tr>
+                            </thead>
+                            <tbody id="userStatusTableBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- DOM 元素 ---
+        const userStatusTableBody = document.getElementById('userStatusTableBody');
+        const startButton = document.getElementById('startButton'), stopButton = document.getElementById('stopButton'), sendMessageButton = document.getElementById('sendMessageButton');
+        const serverUrlInput = document.getElementById('serverUrl'), userCountInput = document.getElementById('userCount'), connectDelayInput = document.getElementById('connectDelay');
+        const senderUsernameInput = document.getElementById('senderUsername'), messageTextInput = document.getElementById('messageText');
+        const connectionStatus = document.getElementById('connectionStatus'), failureStatus = document.getElementById('failureStatus'), avgLatency = document.getElementById('avgLatency');
+        const meetingNameDisplay = document.getElementById('meetingNameDisplay');
+
+        // --- 測試狀態變數 ---
+        let sockets = [];
+        let testInProgress = false;
+        let connectCount = 0, failureCount = 0, totalUsers = 0;
+        let latencies = [];
+        let chartUpdateInterval;
+        let currentMeetingName = "";
+
+        // --- Chart.js 初始化 ---
+        const connectionsCtx = document.getElementById('connectionsChart').getContext('2d');
+        const connectionsChart = new Chart(connectionsCtx, { type: 'line', data: { labels: [], datasets: [{ label: '即時連線數', data: [], borderColor: 'rgb(75, 192, 192)', tension: 0.1, fill: false }] }, options: { responsive: true, scales: { y: { beginAtZero: true } } } });
+
+        // --- 核心功能 ---
+        function startTest() {
+            if (testInProgress) return;
+            resetState();
+            testInProgress = true;
+            startButton.disabled = true; stopButton.disabled = false; sendMessageButton.disabled = false;
+            totalUsers = parseInt(userCountInput.value, 10);
+            const connectDelay = parseInt(connectDelayInput.value, 10);
+            currentMeetingName = "論文演示會議";
+            meetingNameDisplay.textContent = currentMeetingName;
+            
+            populateUserTable(totalUsers);
+
+            for (let i = 1; i <= totalUsers; i++) {
+                setTimeout(() => { if (!testInProgress) return; createConnection(i, currentMeetingName); }, i * connectDelay);
+            }
+
+            let seconds = 0;
+            chartUpdateInterval = setInterval(() => { if (!testInProgress) return; seconds++; connectionsChart.data.labels.push(seconds); connectionsChart.data.datasets[0].data.push(connectCount); connectionsChart.update(); }, 1000);
+        }
+
+        function stopTest() {
+            testInProgress = false;
+            startButton.disabled = false; stopButton.disabled = true; sendMessageButton.disabled = true;
+            clearInterval(chartUpdateInterval);
+            sockets.forEach(s => s.socket.close());
+            sockets = [];
+            meetingNameDisplay.textContent = "未開始";
+        }
+
+        function createConnection(index, meetingName) {
+            const socket = new WebSocket(serverUrlInput.value);
+            const username = `user${index}`;
+            sockets.push({username, socket});
+
+            socket.onopen = function() {
+                connectCount++;
+                updateStatus();
+                updateUserRow(username, { status: '✅ 已連線', statusClass: 'status-connected' });
+                socket.send(JSON.stringify({ type: "join", username, language: "en", meetingName, isHost: index === 1 }));
+            };
+
+            socket.onmessage = function(event) {
+                const message = JSON.parse(event.data);
+                if (message.type === 'message' && message.clientSendTime) {
+                    const latency = Date.now() - message.clientSendTime;
+                    latencies.push(latency);
+                    updateAvgLatency();
+                    updateUserRow(username, { message: message.text, latency: latency });
+                }
+            };
+
+            socket.onclose = function() {
+                if (testInProgress) {
+                    failureCount++;
+                    updateStatus();
+                    updateUserRow(username, { status: '❌ 連線中斷', statusClass: 'status-failed' });
+                }
+            };
+        }
+
+        function sendMessage() {
+            if (!testInProgress) return;
+            const senderUsername = senderUsernameInput.value;
+            const messageText = messageTextInput.value;
+            const senderSocket = sockets.find(s => s.username === senderUsername)?.socket;
+            if (senderSocket && senderSocket.readyState === WebSocket.OPEN) {
+                senderSocket.send(JSON.stringify({ type: 'message', text: messageText, sender: senderUsername, meetingName: currentMeetingName, clientSendTime: Date.now() }));
+            } else {
+                alert(`找不到使用者 ${senderUsername} 或其連線已關閉。`);
+            }
+        }
+
+        function resetState() {
+            stopTest();
+            connectCount = 0; failureCount = 0; totalUsers = 0;
+            latencies = [];
+            sockets = [];
+            userStatusTableBody.innerHTML = '';
+            connectionsChart.data.labels = []; connectionsChart.data.datasets[0].data = []; connectionsChart.update();
+            updateStatus();
+            avgLatency.textContent = "N/A";
+            meetingNameDisplay.textContent = "未開始";
+        }
+
+        // --- UI 更新 ---
+        function populateUserTable(userCount) {
+            let tableHtml = '';
+            for (let i = 1; i <= userCount; i++) {
+                const username = `user${i}`;
+                tableHtml += `<tr id="user-row-${username}"><td>${i}</td><td>${username}</td><td class="status-connecting">正在連線...</td><td>-</td><td>-</td></tr>`;
+            }
+            userStatusTableBody.innerHTML = tableHtml;
+        }
+
+        function updateUserRow(username, { status, statusClass, message, latency }) {
+            const row = document.getElementById(`user-row-${username}`);
+            if (!row) return;
+            if (status) { 
+                row.cells[2].textContent = status;
+                row.cells[2].className = statusClass;
+            }
+            if (message) { row.cells[3].textContent = message; }
+            if (latency !== undefined) { row.cells[4].textContent = latency; }
+        }
+
+        function updateStatus() { connectionStatus.textContent = `${connectCount}/${totalUsers}`; failureStatus.textContent = failureCount; }
+        function updateAvgLatency() { if (latencies.length === 0) return; const sum = latencies.reduce((a, b) => a + b, 0); avgLatency.textContent = (sum / latencies.length).toFixed(2); }
+
+        // --- 事件監聽 ---
+        startButton.addEventListener('click', startTest);
+        stopButton.addEventListener('click', stopTest);
+        sendMessageButton.addEventListener('click', sendMessage);
+
+    </script>
+</body>
+</html>
