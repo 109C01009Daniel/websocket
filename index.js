@@ -117,6 +117,7 @@ function handleMessage(msg) {
     if (rooms[meetingName]) {
         // 直接將收到的原始消息物件進行廣播，這樣可以保留 clientSendTime 等所有欄位
         broadcastToRoom(meetingName, JSON.stringify(msg));
+        console.log(`用戶: ${sender} 房間: ${meetingName} 訊息: ${text}`)
     }
     console.log(`用戶: ${sender} 房間: ${meetingName} 訊息: ${text}`)
 }

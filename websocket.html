@@ -25,9 +25,9 @@
         <div class="card p-3 mb-4">
             <h4 class="mb-3">訊息發送控制台</h4>
             <div class="row align-items-end">
-                <div class="col-md-4"><label for="senderUsername" class="form-label">發送者</label><input type="text" class="form-control" id="senderUsername" value="user1"></div>
-                <div class="col-md-6"><label for="messageText" class="form-label">訊息內容</label><input type="text" class="form-control" id="messageText" value="Final Test Message"></div>
-                <div class="col-md-2"><button id="sendMessageButton" class="btn btn-success w-100" disabled>發送訊息</button></div>
+                <div class="col-md-3"><label for="senderUsername" class="form-label">發送者</label><input type="text" class="form-control" id="senderUsername" value="user1"></div>
+                <div class="col-md-6"><label for="messageText" class="form-label">訊息內容</label><input type="text" class="form-control" id="messageText" value="自動發送訊息"></div>
+                <div class="col-md-3"><button id="sendMessageButton" class="btn btn-success w-100" disabled>手動發送訊息</button></div>
             </div>
         </div>
 
@@ -37,7 +37,9 @@
                     <h4>測試設定</h4>
                     <div class="mb-2"><label for="serverUrl" class="form-label">WebSocket 伺服器 URL</label><input type="text" class="form-control" id="serverUrl" value="wss://cctai.com.tw:3009"></div>
                     <div class="mb-2"><label for="userCount" class="form-label">模擬使用者數量</label><input type="number" class="form-control" id="userCount" value="100"></div>
-                    <div class="mb-3"><label for="connectDelay" class="form-label">連線間隔 (毫秒)</label><input type="number" class="form-control" id="connectDelay" value="20"></div>
+                    <div class="mb-2"><label for="connectDelay" class="form-label">連線間隔 (毫秒)</label><input type="number" class="form-control" id="connectDelay" value="20"></div>
+                    <div class="mb-2"><label for="autoMessageInterval" class="form-label">自動發送間隔 (毫秒)</label><input type="number" class="form-control" id="autoMessageInterval" value="3000"></div>
+                    <div class="mb-3"><label for="testDuration" class="form-label">測試持續時間 (秒)</label><input type="number" class="form-control" id="testDuration" value="60"></div>
                     <button id="startButton" class="btn btn-primary">開始測試</button>
                     <button id="stopButton" class="btn btn-danger" disabled>停止測試</button>
                 </div>
@@ -47,14 +49,15 @@
                     <div class="col-6 col-lg-3 mb-3"><div class="card p-3 stat-card"><div id="connectionStatus" class="stat-number text-secondary">0/0</div><div class="stat-label">成功連線數</div></div></div>
                     <div class="col-6 col-lg-3 mb-3"><div class="card p-3 stat-card"><div id="failureStatus" class="stat-number text-danger">0</div><div class="stat-label">失敗連線數</div></div></div>
                     <div class="col-6 col-lg-3 mb-3"><div class="card p-3 stat-card"><div id="avgLatency" class="stat-number text-info">N/A</div><div class="stat-label">平均延遲 (ms)</div></div></div>
-                    <div class="col-6 col-lg-3 mb-3"><div class="card p-3 stat-card"><div id="meetingNameDisplay" class="stat-number text-primary" style="font-size: 1.2rem; padding-top: 1rem;">未開始</div><div class="stat-label">會議名稱</div></div></div>
+                    <div class="col-6 col-lg-3 mb-3"><div class="card p-3 stat-card"><div id="messageSendCount" class="stat-number text-success">0</div><div class="stat-label">訊息發送次數</div></div></div>
+                    <div class="col-12 mt-3"><div class="card p-2"><div class="text-center">當前會議名稱: <strong id="meetingNameDisplay" class="text-primary" style="font-size: 1.2rem;">未開始</strong></div></div></div>
                 </div>
                  <div class="chart-container mt-2"><canvas id="connectionsChart"></canvas></div>
             </div>
         </div>
 
         <div class="row">
-            <div class="col-12">
+            <div class="col-lg-6 mb-4">
                 <div class="card p-3">
                     <h4>使用者狀態表</h4>
                     <div class="table-container">
@@ -67,6 +70,12 @@
                     </div>
                 </div>
             </div>
+            <div class="col-lg-6 mb-4">
+                <div class="chart-container">
+                    <h4>延遲分佈直方圖</h4>
+                    <canvas id="latencyHistogramChart"></canvas>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -75,21 +84,57 @@
         const userStatusTableBody = document.getElementById('userStatusTableBody');
         const startButton = document.getElementById('startButton'), stopButton = document.getElementById('stopButton'), sendMessageButton = document.getElementById('sendMessageButton');
         const serverUrlInput = document.getElementById('serverUrl'), userCountInput = document.getElementById('userCount'), connectDelayInput = document.getElementById('connectDelay');
+        const autoMessageIntervalInput = document.getElementById('autoMessageInterval');
+        const testDurationInput = document.getElementById('testDuration');
         const senderUsernameInput = document.getElementById('senderUsername'), messageTextInput = document.getElementById('messageText');
         const connectionStatus = document.getElementById('connectionStatus'), failureStatus = document.getElementById('failureStatus'), avgLatency = document.getElementById('avgLatency');
         const meetingNameDisplay = document.getElementById('meetingNameDisplay');
+        const messageSendCountDisplay = document.getElementById('messageSendCount');
 
         // --- 測試狀態變數 ---
         let sockets = [];
         let testInProgress = false;
         let connectCount = 0, failureCount = 0, totalUsers = 0;
-        let latencies = [];
+        let allLatencies = []; // 儲存所有收到的延遲數據
+        let messageSendCounter = 0; // 訊息發送計數器
         let chartUpdateInterval;
+        let autoMessageTimer; // 自動發送訊息的計時器
+        let testDurationTimer; // 測試持續時間計時器
         let currentMeetingName = "";
 
         // --- Chart.js 初始化 ---
         const connectionsCtx = document.getElementById('connectionsChart').getContext('2d');
-        const connectionsChart = new Chart(connectionsCtx, { type: 'line', data: { labels: [], datasets: [{ label: '即時連線數', data: [], borderColor: 'rgb(75, 192, 192)', tension: 0.1, fill: false }] }, options: { responsive: true, scales: { y: { beginAtZero: true } } } });
+        const connectionsChart = new Chart(connectionsCtx, { type: 'line', data: { labels: [], datasets: [{ label: '即時連線數', data: [], borderColor: 'rgb(75, 192, 192)', tension: 0.1, fill: false }] }, options: { responsive: true, scales: { x: { title: { display: true, text: '時間 (秒)' } }, y: { title: { display: true, text: '人數' }, beginAtZero: true } } } });
+
+        const latencyHistogramCtx = document.getElementById('latencyHistogramChart').getContext('2d');
+        const latencyHistogramChart = new Chart(latencyHistogramCtx, {
+            type: 'bar',
+            data: {
+                labels: [], // 例如: '0-10ms', '11-20ms'
+                datasets: [{
+                    label: '訊息數量',
+                    data: [],
+                    backgroundColor: 'rgba(54, 162, 235, 0.6)',
+                    borderColor: 'rgba(54, 162, 235, 1)',
+                    borderWidth: 1
+                }]
+            },
+            options: {
+                responsive: true,
+                scales: {
+                    x: {
+                        title: { display: true, text: '延遲 (ms)' }
+                    },
+                    y: {
+                        title: { display: true, text: '訊息數量' },
+                        beginAtZero: true
+                    }
+                },
+                plugins: {
+                    legend: { display: false }
+                }
+            }
+        });
 
         // --- 核心功能 ---
         function startTest() {
@@ -99,6 +144,9 @@
             startButton.disabled = true; stopButton.disabled = false; sendMessageButton.disabled = false;
             totalUsers = parseInt(userCountInput.value, 10);
             const connectDelay = parseInt(connectDelayInput.value, 10);
+            const autoMessageInterval = parseInt(autoMessageIntervalInput.value, 10);
+            const testDuration = parseInt(testDurationInput.value, 10);
+
             currentMeetingName = "論文演示會議";
             meetingNameDisplay.textContent = currentMeetingName;
             
@@ -110,12 +158,42 @@
 
             let seconds = 0;
             chartUpdateInterval = setInterval(() => { if (!testInProgress) return; seconds++; connectionsChart.data.labels.push(seconds); connectionsChart.data.datasets[0].data.push(connectCount); connectionsChart.update(); }, 1000);
+
+            // 自動發送訊息
+            autoMessageTimer = setInterval(() => {
+                if (testInProgress) {
+                    // 確保 user1 已經連線才能發送
+                    const user1Socket = sockets.find(s => s.username === 'user1')?.socket;
+                    if (user1Socket && user1Socket.readyState === WebSocket.OPEN) {
+                        const message = JSON.stringify({
+                            type: 'message',
+                            text: messageTextInput.value,
+                            sender: senderUsernameInput.value,
+                            meetingName: currentMeetingName,
+                            clientSendTime: Date.now()
+                        });
+                        user1Socket.send(message);
+                        messageSendCounter++;
+                        updateMessageSendCount();
+                    }
+                }
+            }, autoMessageInterval);
+
+            // 設定測試持續時間
+            testDurationTimer = setTimeout(() => {
+                if (testInProgress) {
+                    alert('測試時間結束！');
+                    stopTest();
+                }
+            }, testDuration * 1000); // 轉換為毫秒
         }
 
         function stopTest() {
             testInProgress = false;
             startButton.disabled = false; stopButton.disabled = true; sendMessageButton.disabled = true;
             clearInterval(chartUpdateInterval);
+            clearInterval(autoMessageTimer); // 清除自動發送計時器
+            clearTimeout(testDurationTimer); // 清除測試持續時間計時器
             sockets.forEach(s => s.socket.close());
             sockets = [];
             meetingNameDisplay.textContent = "未開始";
@@ -137,9 +215,10 @@
                 const message = JSON.parse(event.data);
                 if (message.type === 'message' && message.clientSendTime) {
                     const latency = Date.now() - message.clientSendTime;
-                    latencies.push(latency);
+                    allLatencies.push(latency); // 收集所有延遲數據
                     updateAvgLatency();
                     updateUserRow(username, { message: message.text, latency: latency });
+                    updateLatencyHistogram(); // 更新直方圖
                 }
             };
 
@@ -159,6 +238,8 @@
             const senderSocket = sockets.find(s => s.username === senderUsername)?.socket;
             if (senderSocket && senderSocket.readyState === WebSocket.OPEN) {
                 senderSocket.send(JSON.stringify({ type: 'message', text: messageText, sender: senderUsername, meetingName: currentMeetingName, clientSendTime: Date.now() }));
+                messageSendCounter++; // 增加發送計數器
+                updateMessageSendCount(); // 更新顯示
             } else {
                 alert(`找不到使用者 ${senderUsername} 或其連線已關閉。`);
             }
@@ -167,13 +248,16 @@
         function resetState() {
             stopTest();
             connectCount = 0; failureCount = 0; totalUsers = 0;
-            latencies = [];
+            allLatencies = []; // 清空延遲數據
+            messageSendCounter = 0; // 重設計數器
             sockets = [];
             userStatusTableBody.innerHTML = '';
             connectionsChart.data.labels = []; connectionsChart.data.datasets[0].data = []; connectionsChart.update();
+            latencyHistogramChart.data.labels = []; latencyHistogramChart.data.datasets[0].data = []; latencyHistogramChart.update(); // 清空直方圖
             updateStatus();
             avgLatency.textContent = "N/A";
             meetingNameDisplay.textContent = "未開始";
+            updateMessageSendCount(); // 更新顯示
         }
 
         // --- UI 更新 ---
@@ -198,7 +282,37 @@
         }
 
         function updateStatus() { connectionStatus.textContent = `${connectCount}/${totalUsers}`; failureStatus.textContent = failureCount; }
-        function updateAvgLatency() { if (latencies.length === 0) return; const sum = latencies.reduce((a, b) => a + b, 0); avgLatency.textContent = (sum / latencies.length).toFixed(2); }
+        function updateAvgLatency() { if (allLatencies.length === 0) return; const sum = allLatencies.reduce((a, b) => a + b, 0); avgLatency.textContent = (sum / allLatencies.length).toFixed(2); }
+        function updateMessageSendCount() { messageSendCountDisplay.textContent = messageSendCounter; }
+
+        function updateLatencyHistogram() {
+            const bins = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 150, 200, 300, 400, 500]; // 定義延遲區間
+            const binCounts = new Array(bins.length - 1).fill(0);
+            const labels = [];
+
+            for (let i = 0; i < bins.length - 1; i++) {
+                labels.push(`${bins[i]}-${bins[i+1]}ms`);
+            }
+            labels.push(`>${bins[bins.length - 1]}ms`); // 處理超出最大區間的數據
+
+            allLatencies.forEach(latency => {
+                let foundBin = false;
+                for (let i = 0; i < bins.length - 1; i++) {
+                    if (latency >= bins[i] && latency <= bins[i+1]) {
+                        binCounts[i]++;
+                        foundBin = true;
+                        break;
+                    }
+                }
+                if (!foundBin && latency > bins[bins.length - 1]) {
+                    binCounts[bins.length - 1]++; // 超出最大區間的數據
+                }
+            });
+
+            latencyHistogramChart.data.labels = labels;
+            latencyHistogramChart.data.datasets[0].data = binCounts;
+            latencyHistogramChart.update();
+        }
 
         // --- 事件監聽 ---
         startButton.addEventListener('click', startTest);
